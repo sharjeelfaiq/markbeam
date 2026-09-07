@@ -25,6 +25,15 @@ import { CHROME, sleep } from './lib.mjs';
  * The header check matters as much as the violation check: with no policy at all there are no
  * violations either, so a suite that only counted violations would pass against a build with
  * no CSP — the exact vacuous green this repo has been caught by before.
+ *
+ * **It is also the only suite that drives a real build, which is why T97 lives here.** That bug
+ * was not a policy failure at all: the export painted before the *built* app's external
+ * stylesheet had applied to html2canvas's clone, so the PDF came out blank with the right page
+ * count. Nothing that drives the dev server can see it — Vite injects stylesheets as `<style>`
+ * tags, which the cloner flattens synchronously — and this suite passed against it, because it
+ * counted rasterised pages and never asked whether any of them had ink. So the export checks
+ * below now measure ink, the document is long enough to be several bands, and the stylesheet is
+ * served slowly. A second build-and-serve suite would have doubled the slowest thing in the run.
  */
 
 const MIME = {
@@ -66,6 +75,21 @@ const buildTo = (outDir) =>
       code === 0 ? resolve() : reject(new Error(`vite build exited ${code}`))
     );
   });
+
+/*
+ * The stylesheet is answered slowly, on purpose (T97).
+ *
+ * The blank-PDF bug this suite now covers is a *race*: html2canvas paints its clone before the
+ * clone's external `<link rel="stylesheet">` has applied, so the export lays out in Times New
+ * Roman at 3597px where the live sandbox measured 6350px and the tail pages come out white.
+ * Served from disk on localhost the stylesheet always wins that race, so an honest local check
+ * has to give the network the latency a real one has. 400ms is far more than production needs
+ * to lose it and still cheap across a run.
+ *
+ * `no-store` matters as much as the delay: without it the second and later requests — one per
+ * band, per export — come from the memory cache and are instant again.
+ */
+const SLOW_CSS_MS = 400;
 
 /*
  * Static file serving with two behaviours copied from production, because both change what the
@@ -111,8 +135,18 @@ const serve = (root, headers) =>
         return;
       }
 
-      res.writeHead(200, { 'Content-Type': MIME[extname(path)] || 'application/octet-stream' });
-      createReadStream(path).pipe(res);
+      const send = () => {
+        res.writeHead(200, { 'Content-Type': MIME[extname(path)] || 'application/octet-stream' });
+        createReadStream(path).pipe(res);
+      };
+
+      if (extname(path) === '.css') {
+        res.setHeader('Cache-Control', 'no-store');
+        setTimeout(send, SLOW_CSS_MS);
+        return;
+      }
+
+      send();
     });
 
     server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
@@ -125,24 +159,94 @@ const serve = (root, headers) =>
  */
 const COLLECT = `
   window.__cspViolations = [];
-  document.addEventListener('securitypolicyviolation', (event) => {
-    window.__cspViolations.push({
-      directive: event.effectiveDirective || event.violatedDirective,
-      blocked: String(event.blockedURI || '').slice(0, 120),
-      sample: String(event.sample || '').slice(0, 60)
+  const collectViolations = (target, where) => {
+    target.addEventListener('securitypolicyviolation', (event) => {
+      window.__cspViolations.push({
+        where,
+        directive: event.effectiveDirective || event.violatedDirective,
+        blocked: String(event.blockedURI || '').slice(0, 120),
+        sample: String(event.sample || '').slice(0, 60)
+      });
     });
-  });
+  };
+  collectViolations(document, 'page');
+
+  /*
+   * html2canvas renders into a blank iframe it writes the clone into, and a violation there
+   * dispatches on **that** document — invisible to a listener on this one. The export is the
+   * path most likely to need something the policy has not allowed, so the frame is caught as
+   * it is inserted, which is the only moment it can be reached from here.
+   */
+  const origAppendChild = Node.prototype.appendChild;
+  Node.prototype.appendChild = function (node) {
+    const inserted = origAppendChild.call(this, node);
+    try {
+      if (node && node.tagName === 'IFRAME' && node.className === 'html2canvas-container') {
+        if (node.contentDocument) collectViolations(node.contentDocument, 'export clone');
+      }
+    } catch (e) {}
+    return inserted;
+  };
   window.__copied = null;
   if (navigator.clipboard) {
     navigator.clipboard.writeText = async (text) => { window.__copied = text; };
   }
+  /*
+   * Ink, not dimensions (T97). Counting pages proves the export ran; it does not prove
+   * anything was drawn, and this suite passed for a build whose every page was white. Sampled
+   * from a small downscale because getImageData on a full page canvas is ~12 MB a page.
+   */
   window.__pdfPages = [];
   const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
   HTMLCanvasElement.prototype.toDataURL = function (...args) {
-    try { window.__pdfPages.push(this.width); } catch (e) {}
+    try {
+      const sample = document.createElement('canvas');
+      sample.width = 60;
+      sample.height = 80;
+      const context = sample.getContext('2d');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, sample.width, sample.height);
+      context.drawImage(this, 0, 0, sample.width, sample.height);
+      const pixels = context.getImageData(0, 0, sample.width, sample.height).data;
+      let ink = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] < 245 || pixels[i + 1] < 245 || pixels[i + 2] < 245) ink += 1;
+      }
+      window.__pdfPages.push({ width: this.width, ink });
+    } catch (e) {
+      window.__pdfPages.push({ width: this.width, ink: -1 });
+    }
     return origToDataURL.apply(this, args);
   };
 `;
+
+/*
+ * Long enough to be **several bands**, which the one-screen document this used to be was not.
+ * A page is ~1049px of the 720px-wide export sandbox and a band is capped at 6000px, so the
+ * filler below buys ~7 pages across two bands: the first band starts at offset 0 and the
+ * second is shifted, and only the shifted one catches a mismatch between what was measured and
+ * what was drawn. Prose and tables rather than more diagrams, because the ink of a whole
+ * paragraph is what disappears when the clone paints unstyled.
+ */
+const FILLER = Array.from({ length: 14 }, (_, index) =>
+  [
+    `## Section ${index + 1}`,
+    '',
+    'Markbeam renders Markdown as you type, and this paragraph exists so the exported',
+    'document is long enough to be rasterised in more than one band. It repeats because the',
+    'measurement that matters is height, not variety.',
+    '',
+    '| Step | Command | Note |',
+    '| --- | --- | --- |',
+    '| One | `make setup` | installs |',
+    '| Two | `make build` | builds |',
+    '',
+    '```bash',
+    `echo "section ${index + 1}"`,
+    '```',
+    ''
+  ].join('\n')
+).join('\n');
 
 const DOC = [
   '# Policy check',
@@ -160,7 +264,9 @@ const DOC = [
   '',
   '# Second slide',
   '',
-  'Text after a slide break.'
+  'Text after a slide break.',
+  '',
+  FILLER
 ].join('\n');
 
 const violations = (page) => page.evaluate(() => window.__cspViolations || []);
@@ -344,44 +450,59 @@ export const suite = {
         detail: `sheet=${userCss.sheet}, colour=${userCss.applied}`
       });
 
-      // PDF export: the heaviest path, and the one where a CSP failure shows up as a blank
-      // document rather than an error.
-      await page.evaluate(() => {
-        window.__pdfPages = [];
-      });
-      await runCommand(page, 'Export as PDF');
-      for (let i = 0; i < 60; i += 1) {
-        await sleep(1000);
-        const done = await page.evaluate(
-          () => !document.querySelector('#export-button')?.disabled && window.__pdfPages.length > 0
-        );
-        if (done) break;
-      }
-      const pdfPages = await page.evaluate(() => window.__pdfPages.filter((w) => w > 400).length);
+      /*
+       * PDF export: the heaviest path, and the one where a production-only failure shows up as
+       * a blank document rather than an error — a CSP directive the dev server never applies,
+       * or a stylesheet the clone had not applied when it was painted (T97).
+       *
+       * jsPDF also encodes small scratch canvases, so a real page is a wide one.
+       */
+      const exportPages = async (command) => {
+        await page.evaluate(() => {
+          window.__pdfPages = [];
+        });
+        await runCommand(page, command);
+        for (let i = 0; i < 120; i += 1) {
+          await sleep(1000);
+          const done = await page.evaluate(
+            () =>
+              !document.querySelector('#export-button')?.disabled && window.__pdfPages.length > 0
+          );
+          if (done) break;
+        }
+        return page.evaluate(() => window.__pdfPages.filter((entry) => entry.width > 400));
+      };
+
+      const pdfPages = await exportPages('Export as PDF');
+      const blankPdfPages = pdfPages.filter((entry) => entry.ink < 1);
 
       checks.push({
         name: 'PDF export runs to completion under the policy',
-        pass: pdfPages > 0,
-        detail: `${pdfPages} rasterised page(s)`
+        pass: pdfPages.length > 0,
+        detail: `${pdfPages.length} rasterised page(s)`
       });
 
-      await page.evaluate(() => {
-        window.__pdfPages = [];
+      checks.push({
+        // The check the old page count could not make: every page of a multi-band export
+        // carries ink. A blank page here is a PDF that downloads perfectly and is empty.
+        name: 'and every exported page carries ink',
+        pass: pdfPages.length > 0 && blankPdfPages.length === 0,
+        detail: `ink per page: ${pdfPages.map((entry) => entry.ink).join(', ') || 'none'}`
       });
-      await runCommand(page, 'Export slides as PDF');
-      for (let i = 0; i < 60; i += 1) {
-        await sleep(1000);
-        const done = await page.evaluate(
-          () => !document.querySelector('#export-button')?.disabled && window.__pdfPages.length > 0
-        );
-        if (done) break;
-      }
-      const slidePages = await page.evaluate(() => window.__pdfPages.filter((w) => w > 400).length);
+
+      const slidePages = await exportPages('Export slides as PDF');
+      const blankSlides = slidePages.filter((entry) => entry.ink < 1);
 
       checks.push({
         name: 'slide export runs to completion under the policy',
-        pass: slidePages > 0,
-        detail: `${slidePages} rasterised slide(s)`
+        pass: slidePages.length > 0,
+        detail: `${slidePages.length} rasterised slide(s)`
+      });
+
+      checks.push({
+        name: 'and every exported slide carries ink',
+        pass: slidePages.length > 0 && blankSlides.length === 0,
+        detail: `ink per slide: ${slidePages.map((entry) => entry.ink).join(', ') || 'none'}`
       });
 
       // A share link is the reason this policy exists: the document in it was written by
@@ -424,9 +545,9 @@ export const suite = {
         detail: found.length
           ? found
               .slice(0, 4)
-              .map((v) => `${v.directive} blocked ${v.blocked || v.sample}`)
+              .map((v) => `${v.where}: ${v.directive} blocked ${v.blocked || v.sample}`)
               .join(' | ')
-          : 'zero violations across boot, mermaid, KaTeX, images, user CSS, both exports and a share link'
+          : 'zero violations across boot, mermaid, KaTeX, images, user CSS, both exports (page and export clone) and a share link'
       });
 
       const cspConsole = consoleErrors.filter((text) => /content security policy/i.test(text));

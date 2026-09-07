@@ -269,10 +269,96 @@ let cropPageFromBand = (bandCanvas, page, bandStart, pageHeightPx) => {
 };
 
 /*
+ * A stylesheet the clone has not applied yet is a blank PDF (T97).
+ *
+ * html2canvas builds its clone in an `about:blank` iframe: it writes `<html></html>`, calls
+ * `close()` — which *queues* the iframe's load event — and only then adopts the cloned
+ * document in. So `iframeLoader` sees `readyState === 'complete'` straight away and paints
+ * without ever waiting for the adopted `<link rel="stylesheet">` to answer.
+ *
+ * Against the dev server that is invisible, and this is exactly the shape of bug `CLAUDE.md`
+ * warns about: Vite injects every stylesheet as a `<style>` tag, which the cloner flattens to
+ * text synchronously, so the clone is always styled. A production build serves one external
+ * `/assets/index-*.css`, and whether it arrives before the paint is decided by network
+ * latency — which on a real network it loses. The clone then lays out in Times New Roman with
+ * no spacing: 3597px where the live sandbox measured 6350px. Since the page boundaries were
+ * computed from that measurement, they fall past the end of the drawn content and the pages
+ * come out white, with the right page count and no error anywhere.
+ *
+ * Waiting here is possible only because html2canvas *awaits* `onclone`. Bounded, because a
+ * stylesheet that never answers has to degrade to an ugly export rather than to one that
+ * never finishes.
+ */
+const CLONE_STYLE_TIMEOUT_MS = 5000;
+
+let waitForCloneStyles = async (clonedDoc) => {
+  const links = Array.from(clonedDoc.querySelectorAll('link[rel="stylesheet"]'));
+  const deadline = Date.now() + CLONE_STYLE_TIMEOUT_MS;
+
+  /*
+   * Polled on `sheet` rather than driven by the `load` event: these links are adopted from the
+   * live document, so `load` may already have fired before a listener could be attached, and
+   * `sheet` is the state that actually decides whether the rules apply.
+   */
+  while (links.some((link) => !link.sheet) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  /*
+   * Reading a layout property flushes layout, and that is what requests the faces the
+   * now-styled text needs. Awaited before that flush, `fonts.ready` resolves against a
+   * document that has not asked for a font yet — which is how fallback metrics got baked in
+   * even though html2canvas awaits `fonts.ready` itself.
+   */
+  void clonedDoc.documentElement.offsetHeight;
+  if (clonedDoc.fonts && clonedDoc.fonts.ready) {
+    await clonedDoc.fonts.ready;
+  }
+};
+
+/*
+ * Did the rasteriser draw anything at all, or is this white paper?
+ *
+ * Sampled from a small downscale rather than the band itself: `getImageData` on a
+ * 1440x12000 band is ~69 MB of pixels, and the question is coarse. It is worth asking
+ * because the failure it catches — a PDF that downloads perfectly and is blank — is
+ * indistinguishable from success until somebody opens the file.
+ */
+const INK_SAMPLE_WIDTH = 60;
+const INK_SAMPLE_HEIGHT = 80;
+
+let canvasHasInk = (canvas) => {
+  try {
+    const sample = document.createElement('canvas');
+    sample.width = INK_SAMPLE_WIDTH;
+    sample.height = INK_SAMPLE_HEIGHT;
+
+    const context = sample.getContext('2d');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, sample.width, sample.height);
+    context.drawImage(canvas, 0, 0, sample.width, sample.height);
+
+    const pixels = context.getImageData(0, 0, sample.width, sample.height).data;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i] < 245 || pixels[i + 1] < 245 || pixels[i + 2] < 245) {
+        return true;
+      }
+    }
+    return false;
+  } catch (error) {
+    // A sample that cannot be taken must not be read as an empty page.
+    return true;
+  }
+};
+
+/*
  * html2canvas renders a clone of the document, so forcing light colours here keeps the
  * PDF light-themed without the user ever seeing the page change.
  */
-let decorateClone = (clonedDoc) => {
+let decorateClone = async (clonedDoc) => {
+  // Before anything is measured or drawn: see waitForCloneStyles().
+  await waitForCloneStyles(clonedDoc);
+
   /*
    * The preview stylesheet is tokenised, so flipping this one attribute on the clone
    * re-resolves every colour to the light ramp. This used to require fetching a separate
@@ -375,6 +461,14 @@ export const exportPreviewToPdf = async ({ title = 'Untitled', onProgress } = {}
 
     const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
     let pageIndex = 0;
+    /*
+     * Whole-export granularity, not per band: a single band can legitimately be blank where a
+     * block taller than a page was split, but a document with visible content cannot rasterise
+     * to nothing anywhere.
+     */
+    let drewSomething = false;
+    const contentIsVisible =
+      content.textContent.trim().length > 0 || !!content.querySelector('img, svg, table');
 
     for (const band of bands) {
       sandbox.style.height = `${band.end - band.start}px`;
@@ -386,6 +480,8 @@ export const exportPreviewToPdf = async ({ title = 'Untitled', onProgress } = {}
         backgroundColor: '#ffffff',
         onclone: (clonedDoc) => decorateClone(clonedDoc)
       });
+
+      drewSomething = drewSomething || canvasHasInk(bandCanvas);
 
       for (const page of band.pages) {
         const pageCanvas = cropPageFromBand(bandCanvas, page, band.start, pageHeightPx);
@@ -408,6 +504,14 @@ export const exportPreviewToPdf = async ({ title = 'Untitled', onProgress } = {}
           onProgress(pageIndex, pages.length);
         }
       }
+    }
+
+    /*
+     * Refuse to hand over a blank file. Reported as a failure rather than saved, because a
+     * blank PDF that downloaded cleanly is the one outcome a user cannot tell from success.
+     */
+    if (contentIsVisible && !drewSomething) {
+      throw new Error('The rasteriser drew nothing; refusing to save a blank PDF');
     }
 
     /*

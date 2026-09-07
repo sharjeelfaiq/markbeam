@@ -455,6 +455,92 @@ free and the entry should be revisited.
 
 ## Completed
 
+### [x] T97 · PDF export downloaded a blank document in production — 2026-09-07
+
+**Root cause:** `html2canvas-pro` builds its clone in a blank iframe — it writes `<html></html>`,
+calls `close()`, which *queues* the iframe's load event, and only then adopts the cloned document
+in. `iframeLoader` therefore sees `readyState === 'complete'` immediately and paints without ever
+waiting for the adopted `<link rel="stylesheet">` to answer. Against the dev server that cannot
+happen: Vite injects stylesheets as `<style>` tags, which the cloner flattens to text
+synchronously. A build serves one external `/assets/index-*.css`, so whether the clone is styled
+when it is painted is decided by network latency — and over a real network it loses.
+
+**The measurement, taken at paint time on production:**
+
+```
+cloneH: 3597      liveH: 6350
+font:  "Times New Roman"        lineHeight: normal
+pre:   background rgba(0,0,0,0)   padding 0px
+```
+
+The page boundaries were computed from that 6350px live sandbox, so they fell past the end of
+3597px of unstyled content: `ink per page: 512, 466, 498, 382, 301, 0, 0, 0`. After the fix, the
+same document: `921, 980, 1167, 1201, 938, 1204`.
+
+**The fix** is that `decorateClone()` is now async and awaits the clone's stylesheets and fonts
+before anything is measured or drawn — possible only because html2canvas awaits `onclone`. Reading
+a layout property before `fonts.ready` is part of it: `fonts.ready` resolves immediately against a
+document that has not laid out and so has not asked for a font, which is how fallback metrics got
+baked in even though html2canvas awaits it itself. `exportPreviewToPdf()` also refuses to save a
+PDF with no ink in it when the preview had visible content — whole-export granularity, since one
+band can legitimately be blank where a tall block was split.
+
+**Four things worth keeping:**
+
+- **It was not the CSP, not a stale deploy and not the token ramp** — all three were checked
+  first, and each looked plausible. The served policy's inline-script hash matches the built page
+  byte for byte, the deployed bundle does contain the banding path, and the light ramp resolves
+  correctly in the clone.
+- **Inspecting the clone *after* the export says everything is fine.** The stylesheet arrives
+  eventually, so a post-hoc read reports 6350px, the right font and the right colours. The clone
+  has to be measured at the moment it is painted or the bug is invisible.
+- **It cannot be reproduced from disk.** On localhost the stylesheet always wins the race.
+  `tests/csp.test.mjs` answers `.css` with a 400ms delay **and** `Cache-Control: no-store`; the
+  delay alone is not enough, because the later band requests — one per band, per export — would
+  come from the memory cache.
+- **That suite passed against the bug**, for the same reason the browser never complained: it
+  counted rasterised pages and never asked whether any of them carried ink. It now measures ink
+  across a document long enough to be several bands. Slides were affected identically
+  (`ink per slide: 105, 0`) because `exportSlidesToPdf()` shares `decorateClone()`, and the same
+  wait fixed both.
+
+### Verify vs reference — T97
+
+*On the reference* — https://markdownlivepreview.com does have an **Export PDF** button, and it
+could never have had this bug, because it does not rasterise anything:
+
+```
+curl -s https://markdownlivepreview.com/assets/index-*.js | grep -c "html2canvas\|jspdf\|html2pdf"   # 0
+# the only relevant call in that bundle is window.print()
+```
+
+It hands the document to the browser's own print dialog and lets you choose *Save as PDF*. The
+trade is the reason we do not: no control over where pages break, and the output is whatever the
+print stylesheet gives.
+
+*On ours* — **the dev server cannot show this.** Against `npm run dev` the export has always been
+correct, which is the whole shape of the bug. It takes a build:
+
+```
+npm test -- "content security"
+```
+
+That suite builds the app, serves it with the real headers from `vercel.json`, delays the
+stylesheet, and prints the two lines to read:
+
+```
+✓ and every exported page carries ink   — ink per page: 921, 980, 1167, 1201, 938, 1204
+✓ and every exported slide carries ink  — ink per slide: 613, 870
+```
+
+Before the fix those read `96, 0, 0, 0, 0, 0` and `105, 0`.
+
+*By hand, on the deployed site* — open https://markbeam.app, drop a document of roughly seven
+pages or more on the window (`docs/BUILD.md` in the voice-clone-agent repo is the one that
+reported this), export a PDF, and scroll to the **last** page: it must carry text. Confirm the
+deployment carrying the fix is actually live first — production was serving `index-gSUmVQx_.js`
+when this was diagnosed, and the hash changes with the fix.
+
 ### [x] T70 · Edit a real file on disk, not a copy of it — 2026-09-01
 
 **Why:** every browser competitor traps your text in its own storage — StackEdit, Dillinger and

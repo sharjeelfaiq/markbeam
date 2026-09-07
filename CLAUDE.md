@@ -423,6 +423,24 @@ Mermaid is force-rendered in the `'default'` theme before cloning and restored i
 `finally`; the cloned document gets light colours via `onclone`, so the PDF is always
 light-themed without the user seeing the page change.
 
+**The clone is not styled until its stylesheet arrives, and that is a blank PDF.** html2canvas
+builds its clone in a blank iframe: it writes `<html></html>`, calls `close()` — which *queues*
+the iframe's load event — and only then adopts the cloned document in, so `iframeLoader` sees
+`readyState === 'complete'` and paints without waiting for the adopted `<link rel="stylesheet">`.
+**Against the dev server this cannot happen** (Vite injects stylesheets as `<style>` tags, which
+the cloner flattens to text synchronously), so it is a production-only race decided by latency —
+and losing it is silent: the clone lays out in Times New Roman at 3597px where the live sandbox
+measured 6350px, the boundaries computed from that measurement fall past the drawn content, and
+the PDF downloads with the right page count and white pages (T97). `decorateClone()` is therefore
+**async and awaits the clone's stylesheets and fonts** before anything is measured or drawn —
+possible only because html2canvas awaits `onclone`. Reading a layout property before
+`fonts.ready` is part of it, not a stray line: `fonts.ready` resolves immediately against a
+document that has not laid out yet and so has not asked for a font.
+
+`exportPreviewToPdf()` also **refuses to save a PDF with no ink in it** when the preview had
+visible content — whole-export granularity, since one band can legitimately be blank where a
+tall block was split. That check exists because this class of bug is invisible otherwise.
+
 **User CSS is switched off for the duration of the export.** The sandbox carries `mb-md`,
 so a preview-scoped user stylesheet applies to it and the rasteriser re-parses it — which is
 exactly the blank-document failure described below. `exportPreviewToPdf()` disables
@@ -430,10 +448,12 @@ exactly the blank-document failure described below. `exportPreviewToPdf()` disab
 is as trustworthy as not handing the rasteriser the sheet at all, and the `#style` sheet says
 so to the user rather than letting them discover it from a blank PDF.
 
-**`onclone` may change colours and nothing else.** Page offsets are measured against the
-live sandbox, so a rule there that alters layout moves the content away from the boundaries
-the crops were computed for. An svg width clamp used to live in `onclone` for exactly this
-reason and was removed.
+**`onclone` may change colours and wait — it may not change layout.** Page offsets are measured
+against the live sandbox, so a rule there that alters layout moves the content away from the
+boundaries the crops were computed for. An svg width clamp used to live in `onclone` for exactly
+this reason and was removed. Waiting for the clone's own stylesheet is the opposite case and is
+why the hook is now async: it does not change the clone's layout, it lets the clone *reach* the
+layout that was measured.
 
 **Mermaid SVGs are converted to `<img>` before rasterising** (`rasteriseMermaidDiagrams`),
 and this must happen *before* `computePageOffsets` so measurement matches what is drawn.
@@ -497,7 +517,11 @@ predates modern CSS colour syntax and throws
 `preview.css` uses. **Do not "simplify" that dependency back.**
 
 `tests/pdf.test.mjs` treats console errors during export as a failure specifically to catch
-this class of bug.
+this class of bug. It drives the **dev server**, though, so it cannot see anything that depends on
+the built app's stylesheet being external — that half is `tests/csp.test.mjs`, which is the only
+suite that builds. It answers `.css` slowly and with `no-store` on purpose (T97): from disk the
+clone always wins the race, and without `no-store` only the first of the seven band requests would
+be slow.
 
 ### Preview styling
 
