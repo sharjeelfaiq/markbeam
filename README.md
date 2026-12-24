@@ -191,6 +191,12 @@ measurements kept for every completed item.
 Pull requests are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md). Commits need a DCO
 sign-off (`git commit -s`), and a change needs a test that failed before it.
 
+New here? Start with an issue labeled
+[`good first issue`](https://github.com/sharjeelfaiq/markbeam/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
+`CONTRIBUTING.md` covers the set-up, including where the tests look for Chrome on macOS and Linux.
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md), and security problems are
+reported privately as [SECURITY.md](SECURITY.md) describes.
+
 ## Licence
 
 [AGPL-3.0-only](LICENSE) © Sharjeel Faiq
