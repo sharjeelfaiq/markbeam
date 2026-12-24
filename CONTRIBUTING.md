@@ -31,6 +31,51 @@ this project's licence. You keep your copyright. Nobody is asking you to assign 
 A pull request without sign-off cannot be merged — not as a formality, but because the
 provenance of every line has to be traceable for the licence to mean anything.
 
+## Pick something to work on
+
+- Issues labeled [`good first issue`](https://github.com/sharjeelfaiq/markbeam/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+  are small and name the file to look at.
+- Issues labeled [`help wanted`](https://github.com/sharjeelfaiq/markbeam/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
+  are larger.
+
+Comment on an issue before you start, so two people do not fix the same thing. Skip an issue that
+is already assigned.
+
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Report security problems
+privately, as [SECURITY.md](SECURITY.md) describes, never in a public issue.
+
+## Set up
+
+You need Node 22 or later (`.nvmrc` holds the version CI uses), npm, Git and Google Chrome.
+
+Fork the repository on GitHub, then:
+
+```
+git clone https://github.com/YOUR-USERNAME/markbeam.git
+cd markbeam
+git checkout -b short-name-for-your-change
+npm install
+npm run dev
+```
+
+The app opens at <http://localhost:5173>. Nothing needs to be configured: no `.env`, no account
+and no token. `.env` is only for the live sync checks described in the README.
+
+The tests start your own copy of Chrome and look for it at its usual Windows path. On macOS and
+Linux, or if Chrome is somewhere else, set `CHROME_PATH` in the terminal that runs the tests:
+
+| System | Command |
+| --- | --- |
+| macOS | `export CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"` |
+| Linux | `export CHROME_PATH=/usr/bin/google-chrome` |
+| Windows (PowerShell) | `$env:CHROME_PATH = "C:/path/to/chrome.exe"` |
+
+If port 5173 is taken, Vite picks another one and prints it. Set `MARKBEAM_URL` to that address
+before you run the tests.
+
+While you work, run only the suites you need: `npm test -- trash` runs those with "trash" in
+their name. The README's *Architecture* section says what each file in `src/` does.
+
 ## Before you open the pull request
 
 Read **`CLAUDE.md`**. Several parts of this codebase look arbitrary and are not, and each is
@@ -79,3 +124,15 @@ behind every completed change — it is the best guide to what this project cons
 and how carefully it expects things to be done.
 
 If you are unsure whether an idea fits, open an issue before building it.
+
+## Open the pull request
+
+Push your branch to your fork and open a pull request against `main`. `CLAUDE.md` says that work
+happens directly on `main`; that describes the maintainer's own workflow, not yours.
+
+Keep it to one fix or feature, fill in the template, and link the issue it closes. CI builds the
+app and runs every suite. On your first pull request the run may wait until the maintainer
+approves it.
+
+The maintainer merges. A merge to `main` that passes CI is deployed to
+[markbeam.app](https://markbeam.app), so expect careful review.

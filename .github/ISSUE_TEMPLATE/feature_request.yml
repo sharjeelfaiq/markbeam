@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest something new, or a change to how Markbeam works.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [backlog](https://github.com/sharjeelfaiq/markbeam/blob/main/docs/tasks.md) first. It lists what is planned, and its "Out of scope" section says what was turned down and why.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do that Markbeam makes hard or impossible today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: Describe how it would behave. Say if it would need a server, an account or a request to another site, because Markbeam avoids all three.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to open a pull request for this.
