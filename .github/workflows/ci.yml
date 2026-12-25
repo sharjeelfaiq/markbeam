@@ -4,6 +4,12 @@ name: CI
 # verification passes, and only from main — the test suite is the gate between a change
 # and the live site.
 #
+# That gate depends on `git.deploymentEnabled.main: false` in vercel.json. Vercel's own Git
+# integration is connected to this repository, and without that setting it deploys every push
+# to main by itself, minutes before the suites finish. It still builds previews for other
+# branches. The `deploy` job below is therefore the only automatic route to production: if it
+# is broken, nothing ships.
+#
 # Documentation-only pushes skip the run entirely. A nine-minute browser suite and a
 # production deploy prove nothing about an edit to tasks.md, and the ledger is committed
 # alongside every shipped task, so those pushes are frequent.
@@ -144,7 +150,7 @@ jobs:
       url: https://markbeam.app
 
     env:
-      VERCEL_SCOPE: dev-projects-816
+      VERCEL_SCOPE: axiomor
       PRODUCTION_URL: https://markbeam.app
 
     steps:
@@ -164,7 +170,8 @@ jobs:
           # --scope takes the team *slug*, not the org id. Passing the id produced
           # "Not able to load user ... User not found (404)", because the CLI could not
           # resolve it to a team. The slug is not sensitive — it already appears in every
-          # deployment URL — so it lives here rather than in a secret.
+          # deployment URL — so it lives here rather than in a secret. Renaming the team in
+          # Vercel changes the slug but not the org id, so a rename means editing VERCEL_SCOPE.
           vercel pull --yes --environment=production --scope="$VERCEL_SCOPE" --token="${{ secrets.VERCEL_TOKEN }}"
           vercel build --prod --token="${{ secrets.VERCEL_TOKEN }}"
           url=$(vercel deploy --prebuilt --prod --scope="$VERCEL_SCOPE" --token="${{ secrets.VERCEL_TOKEN }}")
