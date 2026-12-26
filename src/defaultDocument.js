@@ -95,8 +95,7 @@ it rewrites what you typed.
 - **Search every document** — <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>, with matches
   in context
 - **Outline** — jump between the headings of a long document
-- **Sync scroll** — the two panes follow each other, either way; turn it off from the
-  top bar
+- **Sync scroll** — the two panes follow each other, either way; turn it off from the top bar
 
 ## Your documents
 
