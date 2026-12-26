@@ -96,7 +96,7 @@ it rewrites what you typed.
   in context
 - **Outline** — jump between the headings of a long document
 - **Sync scroll** — the two panes follow each other, either way; turn it off from the
-  status bar
+  top bar
 
 ## Your documents
 
@@ -118,7 +118,7 @@ it rewrites what you typed.
 
 The **Export** button holds six of these — PDF, slides as PDF, an HTML file, rendered HTML
 on the clipboard, Word and Markdown — so none of them is hidden behind a shortcut. Printing
-and share links are in the palette.
+is Ctrl+P; share links are in the palette.
 
 - **PDF** — page breaks fall between blocks, so a heading, table row or diagram is never
   sliced in half
@@ -166,7 +166,7 @@ and share links are in the palette.
   is there because the licence requires anyone running a modified Markbeam as a service to
   offer their users the same thing
 
-Everything above is in the command palette. When you are ready, *Clear document* empties
+Almost everything above is in the command palette. When you are ready, *Clear document* empties
 this one — or *Reset to welcome document* brings this text back if you want it again.
 
 [^1]: Like this one — click the arrow to jump back up.
